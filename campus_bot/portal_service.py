@@ -884,6 +884,19 @@ def get_portal_notices(telegram_id):
         raise PortalError(f"Debug details: {type(exc).__name__} - {str(exc)}") from exc
 
 
+from asgiref.sync import sync_to_async
+from Gakusei.models import Timetable
+
+@sync_to_async
+def get_timetable_by_sem_and_day(sem: int, day: str):
+    """Fetches slots for a specific semester and day."""
+    # Filter using iexact or exact depending on how day names are stored in your DB ('Monday' vs 'MON')
+    slots = Timetable.objects.filter(
+        semester=sem,
+        day__iexact=day
+    ).order_by('start_time')
+    
+    return list(slots)
 
 
 

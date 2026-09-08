@@ -60,6 +60,8 @@ from keyboards import (
     dashboard_keyboard,
     menu_keyboard,
     back_keyboard,
+    sem_keyboard,
+    days_keyboard,
 )
 
 from portal_service import (
@@ -472,114 +474,115 @@ async def notices(update: Update, context: ContextTypes.DEFAULT_TYPE):
 # TIMETABLE
 # ==================================================
 
-async def timetable(
-    update: Update,
-    context: ContextTypes.DEFAULT_TYPE
-):
+# Step 1 & 2: User triggers /timetable or clicks Timetable button
 
+async def timetable_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
+    if query:
+        await query.answer()
 
+    # Check if user is logged in
     try:
-
         telegram_user = await sync_to_async(
-            TelegramUser.objects.select_related(
-                "student"
-            ).get
-        )(
-            telegram_id=update.effective_user.id
-        )
+            TelegramUser.objects.select_related("student").get
+        )(telegram_id=update.effective_user.id)
 
-        student = telegram_user.student
-
-        timetable_records = await sync_to_async(list)(
-            Timetable.objects.filter(
-                semester=student.semester
-            ).order_by(
-                "day",
-                "start_time"
-            )
-        )
-
-        if not timetable_records:
-
-            message = "📅 No timetable found."
-
-        else:
-
-            message = "📅 *Your Timetable*\n\n"
-
-            current_day = ""
-
-            for record in timetable_records:
-
-                if current_day != record.day:
-
-                    current_day = record.day
-
-                    message += (
-                        f"\n📌 *{current_day}*\n"
-                    )
-
-                message += (
-                    f"{record.start_time.strftime('%H:%M')} - "
-                    f"{record.end_time.strftime('%H:%M')} | "
-                    f"{record.subject_name}\n"
-                )
+        message = "📅 *Timetable*\n\nPlease select your **Semester**:"
 
         if query:
-
             await query.edit_message_text(
                 text=message,
                 parse_mode="Markdown",
-                reply_markup=back_keyboard()
+                reply_markup=sem_keyboard()
             )
-
         else:
-
             await update.message.reply_text(
-                message,
+                text=message,
                 parse_mode="Markdown",
-                reply_markup=back_keyboard()
+                reply_markup=sem_keyboard()
             )
 
     except TelegramUser.DoesNotExist:
-
-        message = (
-            "🔐 Please login first."
-        )
-
+        message = "🔐 Please login first."
         if query:
-
             await query.edit_message_text(
                 text=message,
                 reply_markup=login_keyboard()
             )
-
         else:
-
             await update.message.reply_text(
                 message,
                 reply_markup=login_keyboard()
             )
-
     except Exception as error:
+        logger.exception("Timetable start error: %s", error)
+        error_msg = "❌ Could not open timetable menu."
+        if query:
+            await query.edit_message_text(error_msg, reply_markup=back_keyboard())
+        else:
+            await update.message.reply_text(error_msg, reply_markup=back_keyboard())
 
-        logger.exception(
-            "Timetable error: %s",
-            error
+
+# =========================================================
+# Step 3 & 4: User selects Semester -> Display Day Options
+# =========================================================
+async def timetable_sem_selected(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+
+    # Extract chosen semester (e.g., "tt_sem_3" -> sem = 3)
+    sem = int(query.data.split("_")[2])
+
+    message = f"🎓 *Semester {sem} Timetable*\n\nNow select the **Day** you want to view:"
+    await query.edit_message_text(
+        text=message,
+        parse_mode="Markdown",
+        reply_markup=days_keyboard(sem)
+    )
+
+
+# =========================================================
+# Step 5: User selects Day -> Query Database & Show Timetable
+# =========================================================
+async def timetable_day_selected(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+
+    try:
+        # Extract semester and day from callback_data (e.g., "tt_day_3_Monday")
+        parts = query.data.split("_")
+        sem = int(parts[2])
+        selected_day = parts[3]
+
+        # Query Django database for selected semester and day
+        timetable_records = await sync_to_async(list)(
+            Timetable.objects.filter(
+                semester=sem,
+                day__iexact=selected_day
+            ).order_by("start_time")
         )
 
-        if query:
-
-            await query.edit_message_text(
-                "❌ Could not fetch timetable."
-            )
-
+        if not timetable_records:
+            message = f"📅 *Timetable for {selected_day}* (Sem {sem})\n\n🎉 No classes scheduled for this day!"
         else:
+            message = f"📅 *Timetable for {selected_day}* (Sem {sem})\n\n"
+            for record in timetable_records:
+                start_str = record.start_time.strftime("%H:%M")
+                end_str = record.end_time.strftime("%H:%M")
+                message += f"`{start_str} - {end_str}` | *{record.subject_name}*\n"
 
-            await update.message.reply_text(
-                "❌ Could not fetch timetable."
-            )
+        await query.edit_message_text(
+            text=message,
+            parse_mode="Markdown",
+            reply_markup=days_keyboard(sem)
+        )
+
+    except Exception as error:
+        logger.exception("Timetable error: %s", error)
+        await query.edit_message_text(
+            "❌ Could not fetch timetable.",
+            reply_markup=back_keyboard()
+        )
 
 
 # ==================================================
@@ -961,7 +964,7 @@ async def button_handler(
             context
         )
 
-    elif query.data == "timetable":
+    elif query.data == "Timetable":
 
         await timetable(
             update,
@@ -1030,6 +1033,75 @@ login_handler = ConversationHandler(
     fallbacks=[]
 )
 
+# =========================================================
+# Step 1 & Step 2: Main Entry - Show Semester Selection
+# =========================================================
+async def timetable_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    if query:
+        await query.answer()
+
+    text = "📚 *Timetable Setup*\n\nPlease select your **Semester**:"
+    
+    if query:
+        await query.edit_message_text(text=text, parse_mode="Markdown", reply_markup=sem_keyboard())
+    else:
+        await update.message.reply_text(text=text, parse_mode="Markdown", reply_markup=sem_keyboard())
+
+
+# =========================================================
+# Step 3 & Step 4: Semester Selected -> Show Day Choices
+# =========================================================
+async def timetable_sem_selected(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+
+    # Extract chosen semester from pattern "tt_sem_3" -> sem = 3
+    sem = int(query.data.split("_")[2])
+
+    text = f"🎓 *Semester {sem} Timetable*\n\nNow select the **Day** you want to view:"
+    await query.edit_message_text(text=text, parse_mode="Markdown", reply_markup=days_keyboard(sem))
+
+
+# =========================================================
+# Step 5: Day Selected -> Display Timetable Results
+# =========================================================
+async def timetable_day_selected(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+
+    # Extract semester and day from pattern "tt_day_3_Monday"
+    parts = query.data.split("_")
+    sem = int(parts[2])
+    day = parts[3]
+
+    # Query DB
+    slots = await get_timetable_by_sem_and_day(sem, day)
+
+    if not slots:
+        message = (
+            f"📅 *Timetable for {day}*\n"
+            f"🎓 *Semester {sem}*\n\n"
+            f"🎉 No classes scheduled for this day!"
+        )
+    else:
+        message = (
+            f"📅 *Timetable for {day}*\n"
+            f"🎓 *Semester {sem}*\n\n"
+        )
+        for slot in slots:
+            start_str = slot.start_time.strftime("%I:%M %p")
+            end_str = slot.end_time.strftime("%I:%M %p")
+            
+            message += f"⏰ *{start_str} - {end_str}*\n"
+            message += f"📖 *{slot.subject_name}*\n\n"
+
+    # Display results with option to select another day or semester
+    await query.edit_message_text(
+        text=message, 
+        parse_mode="Markdown", 
+        reply_markup=days_keyboard(sem)
+    )
 
 # ==================================================
 # MAIN
@@ -1049,6 +1121,8 @@ def main():
         .token(BOT_TOKEN)
         .build()
     )
+
+
 
     # ----------------------------------------------
     # Commands
@@ -1092,7 +1166,7 @@ def main():
     app.add_handler(
         CommandHandler(
             "timetable",
-            timetable
+            timetable_start
         )
     )
 
@@ -1132,6 +1206,30 @@ def main():
             notices, pattern="^notices$"
             )
             )
+
+    # ----------------------------------------------
+    # Timetable buttons
+    # ----------------------------------------------
+    # Updated pattern to catch button clicks from main menu as well as back navigation
+    app.add_handler(
+        CallbackQueryHandler(timetable_start, pattern="^(timetable|timetable_start|show_timetable)$")
+    )
+   # Step 1: Triggered via /timetable command or main menu button
+    app.add_handler(CommandHandler("timetable", timetable_start))
+    app.add_handler(
+        CallbackQueryHandler(timetable_start, pattern="^(timetable|timetable_start|show_timetable)$")
+    )
+
+    # Step 3: Triggered when user picks a semester (e.g., tt_sem_1)
+    app.add_handler(
+        CallbackQueryHandler(timetable_sem_selected, pattern="^tt_sem_")
+)
+
+    # Step 5: Triggered when user picks a day (e.g., tt_day_1_Monday)
+    app.add_handler(
+        CallbackQueryHandler(timetable_day_selected, pattern="^tt_day_")
+    )
+
     # ----------------------------------------------
     # Dashboard buttons
     # ----------------------------------------------
@@ -1142,6 +1240,8 @@ def main():
             pattern=r"^(menu|profile|attendance|notices|timetable|logout|back)$"
         )
     )
+
+
 
     logger.info(
         "Campus Buddy bot is running..."
