@@ -2,7 +2,7 @@ PORTAL_LOGIN_PAGE = "https://cportal.siet.in/indexLogin.php"
 PORTAL_LOGIN_URL = "https://cportal.siet.in/getdata/execute.php"
 PORTAL_ATTENDANCE_URL = "https://cportal.siet.in/studentnew/students/attendance_class_step1"
 PORTAL_PROFILE_URL = ("https://cportal.siet.in/studentnew/students/student_profile")
-
+PORTAL_NOTICES_URL = ("https://cportal.siet.in/studentnew/students/notice")
 import requests
 import logging
 import os
@@ -800,6 +800,91 @@ def get_portal_profile(telegram_id):
         raise PortalError(
             "Unexpected portal profile error."
         ) from exc
+
+# =========================================
+# Get Portal Notices
+# =========================================
+
+def get_portal_notices(telegram_id):
+    """Fetches and parses student notices from the portal."""
+    
+    session = portal_session_manager.get_session(telegram_id)
+    if session is None:
+        raise PortalLoginError("Portal session expired. Please login again.")
+
+    try:
+        logger.info("Requesting notices for Telegram user %s", telegram_id)
+
+        response = session.get(PORTAL_NOTICES_URL, timeout=(5, 30))
+        response.raise_for_status()
+
+        if not response.text.strip():
+            raise PortalError("Portal returned an empty notices response.")
+
+        soup = BeautifulSoup(response.text, "html.parser")
+        
+        # -----------------------------
+        # Extract Notices
+        # -----------------------------
+        notices = []
+
+        # Strategy 1: Look for table rows if notices are in a table
+        tables = soup.find_all("table")
+        if tables:
+            rows = tables[0].find_all("tr")
+            for row in rows[1:]:  # Skip header row
+                cols = row.find_all(["td", "th"])
+                if len(cols) >= 2:
+                    date = cols[0].get_text(strip=True)
+                    title = cols[1].get_text(" ", strip=True)
+                    
+                    # Check for downloadable attachment link
+                    link_tag = row.find("a", href=True)
+                    link = link_tag["href"] if link_tag else None
+                    
+                    notices.append({
+                        "date": date,
+                        "title": title,
+                        "link": link
+                    })
+
+        # Strategy 2: If notices are formatted as div/list cards
+        if not notices:
+            notice_cards = soup.find_all("div", class_=lambda c: c and "notice" in c.lower())
+            for card in notice_cards:
+                text = card.get_text(" ", strip=True)
+                if text:
+                    notices.append({
+                        "date": "N/A",
+                        "title": text,
+                        "link": None
+                    })
+
+        if not notices:
+            logger.info("No notices found on portal.")
+            return []
+
+        logger.info("Parsed %d notices successfully", len(notices))
+        return notices[:10]  # Return top 10 latest notices
+
+    except requests.Timeout as exc:
+        logger.error("Notices request timed out")
+        raise PortalTimeoutError("Notice request timed out.") from exc
+    except requests.ConnectionError as exc:
+        logger.error("Could not connect to portal")
+        raise PortalConnectionError("Could not connect to portal.") from exc
+    except requests.HTTPError as exc:
+        status_code = exc.response.status_code if exc.response else "unknown"
+        logger.error("Notice request returned HTTP %s", status_code)
+        raise PortalHTTPError(f"Portal returned HTTP {status_code}.") from exc
+    except PortalError:
+        raise
+    except Exception as exc:
+        logger.exception("Unexpected notices error")
+        raise PortalError(f"Debug details: {type(exc).__name__} - {str(exc)}") from exc
+
+
+
 
 
 # if __name__ == "__main__":

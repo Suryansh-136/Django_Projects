@@ -65,6 +65,7 @@ from keyboards import (
 from portal_service import (
     get_portal_profile,
     get_portal_attendance,
+    get_portal_notices,
     login_user,
     PortalError,
     PortalLoginError,
@@ -400,71 +401,71 @@ async def attendance_month_callback(
 # NOTICES
 # ==================================================
 
-async def notices(
-    update: Update,
-    context: ContextTypes.DEFAULT_TYPE
-):
-
+async def notices(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Handler to fetch and display notices."""
     query = update.callback_query
+    if query:
+        await query.answer()
+
+    telegram_id = update.effective_user.id
+    status_text = "📢 Fetching latest notices from college portal..."
+
+    if query:
+        await query.edit_message_text(text=status_text)
+    else:
+        loading_msg = await update.message.reply_text(status_text)
 
     try:
+        # Fetch notices from portal using a background thread
+        notice_list = await asyncio.to_thread(get_portal_notices, telegram_id)
 
-        notices_list = await sync_to_async(list)(
-            Notice.objects.order_by(
-                "-created_at"
-            )[:5]
-        )
-
-        if not notices_list:
-
-            message = "📢 No notices available."
-
+        if not notice_list:
+            message = "📢 *Notice Board*\n\nNo active notices found on the portal."
         else:
-
-            message = "📢 *Latest Notices*\n\n"
-
-            for notice in notices_list:
-
-                message += (
-                    f"📌 *{notice.title}*\n"
-                    f"{notice.content}\n\n"
-                )
+            message = "📢 *Latest College Notices*\n\n"
+            for idx, item in enumerate(notice_list, 1):
+                message += f"*{idx}. {item['title']}*\n"
+                if item["date"] != "N/A":
+                    message += f"🗓 _Date: {item['date']}_\n"
+                if item["link"]:
+                    message += f"🔗 [View Attachment]({item['link']})\n"
+                message += "\n"
 
         if query:
-
             await query.edit_message_text(
                 text=message,
                 parse_mode="Markdown",
+                disable_web_page_preview=True,
                 reply_markup=back_keyboard()
             )
-
         else:
-
-            await update.message.reply_text(
-                message,
+            await loading_msg.edit_text(
+                text=message,
                 parse_mode="Markdown",
+                disable_web_page_preview=True,
                 reply_markup=back_keyboard()
             )
 
-    except Exception as error:
-
-        logger.exception(
-            "Notice error: %s",
-            error
-        )
-
+    except PortalLoginError:
+        message = "🔐 *Session Expired*\nPlease log in using /login to view notices."
         if query:
-
-            await query.edit_message_text(
-                "❌ Could not fetch notices.",
-                reply_markup=back_keyboard()
-            )
-
+            await query.edit_message_text(text=message, parse_mode="Markdown", reply_markup=login_keyboard())
         else:
+            await loading_msg.edit_text(text=message, parse_mode="Markdown", reply_markup=login_keyboard())
 
-            await update.message.reply_text(
-                "❌ Could not fetch notices."
-            )
+    except (PortalTimeoutError, PortalConnectionError, PortalHTTPError):
+        message = "❌ Could not connect to the college portal right now. Please try again later."
+        if query:
+            await query.edit_message_text(text=message, reply_markup=back_keyboard())
+        else:
+            await loading_msg.edit_text(text=message, reply_markup=back_keyboard())
+
+    except PortalError as exc:
+        message = f"❌ Failed to parse notices: {exc}"
+        if query:
+            await query.edit_message_text(text=message, reply_markup=back_keyboard())
+        else:
+            await loading_msg.edit_text(text=message, reply_markup=back_keyboard())
 
 
 # ==================================================
@@ -1121,6 +1122,16 @@ def main():
         )
     )
 
+
+    # ----------------------------------------------
+    # Notice button
+    # ----------------------------------------------
+
+    app.add_handler(
+        CallbackQueryHandler(
+            notices, pattern="^notices$"
+            )
+            )
     # ----------------------------------------------
     # Dashboard buttons
     # ----------------------------------------------
