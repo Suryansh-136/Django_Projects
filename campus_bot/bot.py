@@ -1210,6 +1210,7 @@ def main():
     # ----------------------------------------------
     # Timetable buttons
     # ----------------------------------------------
+    
     # Updated pattern to catch button clicks from main menu as well as back navigation
     app.add_handler(
         CallbackQueryHandler(timetable_start, pattern="^(timetable|timetable_start|show_timetable)$")

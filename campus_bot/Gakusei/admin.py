@@ -32,11 +32,23 @@ class NoticeAdmin(admin.ModelAdmin):
 @admin.register(Timetable)
 class TimetableAdmin(admin.ModelAdmin):
     list_display = (
+        "semester",
         "day",
-        "subject_name",
         "start_time",
         "end_time",
+        "subject_name",
+        "room_number",
     )
+    list_editable = (
+        "day",
+        "start_time",
+        "end_time",
+        "subject_name",
+        "room_number",
+    )
+    list_filter = ("semester", "day")
+    search_fields = ("subject_name", "room_number")
+    ordering = ("semester", "day", "start_time")
 
 
 @admin.register(TelegramUser)
