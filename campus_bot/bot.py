@@ -1066,42 +1066,53 @@ async def timetable_sem_selected(update: Update, context: ContextTypes.DEFAULT_T
 # =========================================================
 # Step 5: Day Selected -> Display Timetable Results
 # =========================================================
+
 async def timetable_day_selected(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
     await query.answer()
 
-    # Extract semester and day from pattern "tt_day_3_Monday"
-    parts = query.data.split("_")
-    sem = int(parts[2])
-    day = parts[3]
+    try:
+        # 1. Parse callback data (e.g. "tt_day_3_Monday" -> sem=3, selected_day="Monday")
+        parts = query.data.split("_")
+        sem = int(parts[2])
+        selected_day = parts[3]
 
-    # Query DB
-    slots = await get_timetable_by_sem_and_day(sem, day)
-
-    if not slots:
-        message = (
-            f"📅 *Timetable for {day}*\n"
-            f"🎓 *Semester {sem}*\n\n"
-            f"🎉 No classes scheduled for this day!"
+        # 2. Query the new Timetable model asynchronously
+        timetable_records = await sync_to_async(list)(
+            Timetable.objects.filter(
+                semester=sem,
+                day__iexact=selected_day
+            ).order_by("start_time")
         )
-    else:
-        message = (
-            f"📅 *Timetable for {day}*\n"
-            f"🎓 *Semester {sem}*\n\n"
-        )
-        for slot in slots:
-            start_str = slot.start_time.strftime("%I:%M %p")
-            end_str = slot.end_time.strftime("%I:%M %p")
-            
-            message += f"⏰ *{start_str} - {end_str}*\n"
-            message += f"📖 *{slot.subject_name}*\n\n"
 
-    # Display results with option to select another day or semester
-    await query.edit_message_text(
-        text=message, 
-        parse_mode="Markdown", 
-        reply_markup=days_keyboard(sem)
-    )
+        # 3. Format message output
+        if not timetable_records:
+            message = (
+                f"📅 *Timetable for {selected_day}* (Sem {sem})\n\n"
+                f"🎉 No classes scheduled for this day!"
+            )
+        else:
+            message = f"📅 *Timetable for {selected_day}* (Sem {sem})\n\n"
+            for record in timetable_records:
+                start_str = record.start_time.strftime("%I:%M %p")
+                end_str = record.end_time.strftime("%I:%M %p")
+                room_info = f" | 📍 Room {record.room_number}" if record.room_number else ""
+                
+                message += f"⏰ `{start_str} - {end_str}`{room_info}\n📖 *{record.subject_name}*\n\n"
+
+        # 4. Return formatted response with day buttons intact for easy toggling
+        await query.edit_message_text(
+            text=message,
+            parse_mode="Markdown",
+            reply_markup=days_keyboard(sem)
+        )
+
+    except Exception as error:
+        logger.exception("Timetable day query error: %s", error)
+        await query.edit_message_text(
+            "❌ Could not fetch timetable details from database.",
+            reply_markup=back_keyboard()
+        )
 
 # ==================================================
 # MAIN
@@ -1241,8 +1252,6 @@ def main():
             pattern=r"^(menu|profile|attendance|notices|timetable|logout|back)$"
         )
     )
-
-
 
     logger.info(
         "Campus Buddy bot is running..."
